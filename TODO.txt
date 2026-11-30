@@ -1,8 +1,172 @@
-(6*x)/(9*x)
-(15*x^2*y)/(5*x*y)
+# sygg QA 2026-11-27 (v0.2.0)
+# Current failures found by running expressions through target/release/sygg.
+# Each section starts with the failure class; expressions are bare so they can
+# be copied into the REPL.
+#
+# Status 2026-11-27:
+# - Fixed: scalar printer round-trips (complex factors, exact-rational
+#   parentheses, negative approximate values); function arities/domains;
+#   exact-rational 0/1 pattern matching; branch-sensitive power rules;
+#   common scalar simplifications; AC n-ary add node and chain-collapse dynamic rewrite; parser
+#   nesting limit; --no-color on piped stdout; piped multi-line continuation.
+# - Deferred: every vector/matrix item below.  These will be revisited when
+#   matrix constants move into the e-graph as Matrix<Id>.
+
+# --- Printer / round-trip ---
+# Complex output is emitted as `a + bi`; the parser rejects `4i`, and complex
+# factors are not parenthesized.
+3+4*i
+sqrt(-2)
+ln(-2)
+asin(2)
+log(8,-2)
+exp(i)
+(1+i)*x
+x*(1+i)
+x/(1+i)
+x-(1+i)
+(1+i)^x
+x^(1+i)
+
+# Exact rationals are not parenthesized as exponents, divisors, or bases.
+2^(1/2)
+(-8)^(1/3)
+x^(1/2)
+x^(2/3)
+x/(1/3)
+x/(5/6)
+x/(-1/2)
+(1/3)^x
+
+# Negative approximate values print as `~-0.5`, which the parser rejects.
+-~0.5
+~0.5-~1.0
+x*(-~0.5)
+x/(-~0.5)
+
+# Constant-first multiplication reorders non-commutative matrix/vector factors.
+[x,y]*[1,2;3,4]
+[1,2;3,4]*[x,y]
+[1,2;3,4]*transpose([x,y])
+transpose([x,y])*[1,2;3,4]
+[1/3,0;0,1/2]*[0,1;1,0]
+
+# --- Wrong results: composite vectors/matrices typed as scalars ---
+([x,y]+[u,v])*([x,y]+[u,v])
+([x,y]+[u,v])^0
+([x,y]+[u,v])*0
+([x,y]+[u,v])-([x,y]+[u,v])
+([x,y]+[u,v])/([x,y]+[u,v])
+([x,1;2,3]+[u,v;w,z])*0
+([x,1;2,3]+[u,v;w,z])^0
+([x,1;2,3]+[u,v;w,z])-([x,1;2,3]+[u,v;w,z])
+transpose([x,y])*0
+transpose([x,y])^0
+transpose([x,y])-transpose([x,y])
+# Same with user functions:
+# let v(x)=[x,x]; v(y)*0 -> 0, v(y)^0 -> 1, v(y)*v(y) -> v(y)^2
+# let m(x)=[x,0;0,x]; m(y)*0 -> 0, m(y)^0 -> 1
+
+# --- Wrong results: fractional powers and complex branches ---
+# (a^b)^c is applied for fractional c, losing |x| / phase.
+(x^2)^(1/2)
+(x^2)^0.5
+(x^2)^(3/2)
+(x^4)^(3/4)
+((x-1)^2)^0.5
+(x*y)^(1/2)
+# sqrt(a^2) is only valid for real a; these lose the imaginary phase.
+sqrt((i*z)^2)
+sqrt(((1+i)*z)^2)
+# Only valid when the symbol is assumed real; complex scalars exist.
+abs(z)^2
+sqrt(z^2)
+ln(exp(z))
+
+# --- Wrong results: domains ---
+log(1,1)
+min(i,i)
+max(i,i)
+atan2(0,0)
+0^0
+# log(100) errors although README documents base-10 log(x)
+
+# --- Exact rational values do not match literal 0/1 patterns ---
+x*(2/2)
+x+(1/2-1/2)
+x-(1/2-1/2)
+x*(1/3-1/3)
+x/(2/2)
+x^(2/2)
+x^(1/2-1/2)
+(2/2)^x
+x*(1/2+1/2)
+x+(1/2+1/2)
+min(1/2,0.5)
+# conditions: a == 1/2 does not match 0.5, although a > 0.25 does
+# where a: integer accepts the approximate value ~2.0
+
+# --- Rational vectors/matrices are not constants ---
+[1/3,0;0,1/2]*0
+[1/3,0;0,1/2]^0
+[1/3,0;0,1/2]-[1/3,0;0,1/2]
+[1/3,0;0,1/2]*[1/3,0;0,1/2]
+[1/3,0;0,1/2]+[1/3,0;0,1/2]
+det([1/2,0;0,1/3])
+1/3*[1,0;0,2]
+1/3*[1,2]
+[1/3,1/2;1/4,1/5]*[1,2;3,4]
+
+# --- Approximate markers are lost in vector/matrix arithmetic ---
+[~0.5,0;0,~2]^2
+[~0.5]*[~0.5]
+[~0.5,~0.5]+[~0.5,~0.5]
+[~0.5,~0.5]*[~0.5,~0.5]
+# dot([~0.5,~0.5],[~0.5,~0.5]) is ~0.5, but the `*` spelling gives 0.5
+
+# --- Missing simplifications ---
+(x*y)^2
+(x/y)^2
+x^2*y^2
+x^a/x^b
+(x^a)^b
+x^(a+b)
+x^3+y^3
+x^3-y^3
+x^3+x^2
+x^2*y+x*y^2
+x*y^2+x*y
+1/x+1/y
+(a/b)+(c/d)
+(a/b)*(c/d)
+x/(x*y)
+(x/y)/x
+x/(x/y)
+(x^2-1)/(x-1)
 (x^2+5*x)/x
-3*(x+2)+2*x
-(x+2)+(x+5)
-x+2+x
-x-(x+3)
-(x/y)/(z/w)
+2*x^2+4*x
+2*x^2+4*x+2
+(x+y)^4
+ln(x*y)
+ln(x^2)
+exp(x)*exp(y)
+sqrt(x)^2
+sin(2*π)
+cos(2*π)
+sin(π/2)
+cos(π/2)
+tan(π)
+sin(π/6)
+cos(π/3)
+exp(i*π)
+(-4)^(1/2)
+sqrt(4/9)
+[[]]
+
+# --- Robustness / performance ---
+# 10000 nested parentheses: stack overflow (SIGABRT).
+# 100 terms x+x+...: non-saturated, with coefficient soup.
+# 50 factors x*x*...: x^4 * (x^2)^23.
+# --no-color still emits ANSI escapes when stdout is piped.
+# :del i and :del sin remove builtins and then allow shadowing them.
+# Multi-line continuation fails on piped stdin.

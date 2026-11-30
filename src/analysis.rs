@@ -7,10 +7,12 @@
 //! way to perform constant folding and makes the result available to normal
 //! rewrite rules and extraction.
 
-use egg::{Analysis, DidMerge, EGraph, Id, Language, Rewrite, merge_option};
+use std::collections::HashSet;
+
+use egg::{Analysis, DidMerge, EGraph, Id, Language, Rewrite, Symbol, merge_option};
 
 use crate::constant::{Constant, Matrix, Real};
-use crate::functions::Function;
+use crate::functions::{FUNCTIONS, Function};
 use crate::language::Math;
 
 pub type MathEGraph = EGraph<Math, ConstantFolding>;
@@ -19,20 +21,29 @@ pub type MathRewrite = Rewrite<Math, ConstantFolding>;
 #[derive(Clone, Debug, Default)]
 pub struct AlgebraData {
     pub constant: Option<Constant>,
-    /// Maximum AST depth represented by this e-class.  Using an upper bound
-    /// makes the rewrite depth limit conservative: a rule is rejected if any
-    /// representative of a child class could make the result too deep.
+    /// Minimum expression depth represented by this e-class.
+    ///
+    /// This follows the depth-bounded equality saturation strategy from
+    /// Zhang and Flatt, EGRAPHS 2023: the depth of an e-class is the smallest
+    /// depth among the terms it represents.
     pub depth: usize,
 }
 
 #[derive(Clone, Debug)]
 pub struct ConstantFolding {
     depth_cap: usize,
+    functions: HashSet<Symbol>,
 }
 
 impl Default for ConstantFolding {
     fn default() -> Self {
-        Self { depth_cap: 64 }
+        Self {
+            depth_cap: 64,
+            functions: FUNCTIONS
+                .iter()
+                .map(|function| Symbol::from(function.name()))
+                .collect(),
+        }
     }
 }
 
@@ -40,7 +51,13 @@ impl ConstantFolding {
     pub fn new(depth_cap: usize) -> Self {
         Self {
             depth_cap: depth_cap.max(1),
+            ..Self::default()
         }
+    }
+
+    pub fn with_functions(mut self, functions: impl IntoIterator<Item = Symbol>) -> Self {
+        self.functions = functions.into_iter().collect();
+        self
     }
 
     fn constant_of(egraph: &MathEGraph, id: Id) -> Option<Constant> {
@@ -70,12 +87,23 @@ impl Analysis<Math> for ConstantFolding {
                 Math::Const(value) => Some(value.clone()),
                 Math::Symbol(_) => None,
                 Math::Add([a, b]) => child_constant(a)?.add(&child_constant(b)?),
+                Math::AddN(args) => {
+                    let mut children = args.as_slice().iter();
+                    let mut total = child_constant(children.next()?)?;
+                    for child in children {
+                        total = total.add(&child_constant(child)?)?;
+                    }
+                    Some(total)
+                }
                 Math::Sub([a, b]) => child_constant(a)?.sub(&child_constant(b)?),
                 Math::Mul([a, b]) => child_constant(a)?.mul(&child_constant(b)?),
                 Math::Div([a, b]) => child_constant(a)?.div(&child_constant(b)?),
                 Math::Pow([a, b]) => child_constant(a)?.pow(&child_constant(b)?),
                 Math::Neg(inner) => child_constant(inner)?.neg(),
                 Math::Call(name, arguments) => {
+                    if !egraph.analysis.functions.contains(name) {
+                        return None;
+                    }
                     let function: Function = name.as_str().parse().ok()?;
                     let arguments = arguments
                         .iter()
@@ -108,8 +136,8 @@ impl Analysis<Math> for ConstantFolding {
             }
         });
 
-        let merged_depth = to.depth.max(from.depth).min(self.depth_cap);
-        let depth_changed = merged_depth > to.depth;
+        let merged_depth = to.depth.min(from.depth).min(self.depth_cap);
+        let depth_changed = merged_depth < to.depth;
         if depth_changed {
             to.depth = merged_depth;
         }
@@ -190,14 +218,27 @@ fn constant_from_values(values: Vec<Constant>) -> Option<Constant> {
 
 #[cfg(test)]
 mod tests {
-    use egg::{Runner, StopReason};
+    use egg::{EGraph, Runner, StopReason};
+
+    use crate::Parser;
 
     use super::*;
-    use crate::ast::parse_expression;
+
+    #[test]
+    fn depth_tracks_the_minimum_represented_term() {
+        let mut egraph = EGraph::<Math, ConstantFolding>::new(ConstantFolding::new(32));
+        let x = egraph.add(Math::Symbol("x".into()));
+        let one = egraph.add(Math::Const(Constant::real(1.0).unwrap()));
+        let sum = egraph.add(Math::Add([x, one]));
+        egraph.union(x, sum);
+        egraph.rebuild();
+
+        assert_eq!(egraph[egraph.find(x)].data.depth, 1);
+    }
 
     #[test]
     fn analysis_folds_constants_without_rules() {
-        let expression = parse_expression("1 + 2 * 3").unwrap().to_recexpr();
+        let expression = Parser::new("1 + 2 * 3").parse_expression().unwrap();
         let runner = Runner::<Math, ConstantFolding, ()>::default()
             .with_expr(&expression)
             .run(&[]);

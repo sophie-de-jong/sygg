@@ -1,92 +1,148 @@
-add-comm: a + b => b + a if not is_const(a) and not is_const(b)
-add-assoc: (a + b) + c => a + (b + c) if not is_const(a) and not is_const(b) and not is_const(c)
-mul-comm: a * b => b * a if is_scalar(a) and is_scalar(b) and not is_const(a) and not is_const(b)
-combine-repeat-left: (a * b) * a => (a ^ 2) * b if is_scalar(a) and is_scalar(b) and not is_const(a) and not is_const(b)
-combine-repeat-right: a * (b * a) => (a ^ 2) * b if is_scalar(a) and is_scalar(b) and not is_const(a) and not is_const(b)
-add-zero: a + 0 => a if is_scalar(a)
-zero-add: 0 + a => a if is_scalar(a)
-sub-zero: a - 0 => a if is_scalar(a)
-sub-self: a - a => 0 if is_scalar(a) and not is_const(a)
-add-self: a + a => 2 * a if not is_const(a)
-mul-zero: a * 0 => 0 if is_scalar(a)
-zero-mul: 0 * a => 0 if is_scalar(a)
+add-comm: a + b => b + a
+add-assoc: (a + b) + c => a + (b + c)
+mul-comm: a * b => b * a where a: scalar, b: scalar
+combine-repeat-left: (a * b) * a => (a ^ 2) * b if a != 1 and b != 1 where a: scalar, b: scalar
+add-zero: a + 0 => a where a: scalar
+sub-zero: a - 0 => a where a: scalar
+sub-self: a - a => 0 where a: scalar
+add-self: a + a => 2 * a
+mul-zero: a * 0 => 0 where a: scalar
 mul-one: a * 1 => a
 one-mul: 1 * a => a
 div-one: a / 1 => a
-div-self: a / a => 1 if is_scalar(a) and a != 0 and not is_const(a)
-zero-div: 0 / a => 0 if is_scalar(a) and a != 0 and not is_const(a)
+div-self: a / a => 1 if a != 0 where a: scalar
+zero-div: 0 / a => 0 if a != 0 where a: scalar
 neg-neg: -(-a) => a
 add-neg: a + (-b) => a - b
 sub-neg: a - (-b) => a + b
+sub-add: a - (b + c) => a - b - c where a: scalar, b: scalar, c: scalar
 neg-mul-left: (-a) * b => -(a * b)
-neg-mul-right: a * (-b) => -(a * b)
-pow-zero: a ^ 0 => 1 if is_scalar(a) and a != 0 and not is_const(a)
+pow-zero: a ^ 0 => 1 if a != 0 where a: scalar
 pow-one: a ^ 1 => a
-one-pow: 1 ^ a => 1 if is_scalar(a)
-mul-pow: a * a => a ^ 2 if is_scalar(a) and not is_const(a)
-mul-pow-left: (a ^ b) * a => a ^ (b + 1) if is_scalar(a) and is_scalar(b) and not is_const(a)
-mul-pow-right: a * (a ^ b) => a ^ (b + 1) if is_scalar(a) and is_scalar(b) and not is_const(a)
+one-pow: 1 ^ a => 1 where a: scalar
+mul-pow: a * a => a ^ 2 where a: scalar
+mul-pow-left: (a ^ b) * a => a ^ (b + 1) where a: scalar, b: scalar
 sin-zero: sin(0) => 0
+sin-pi: sin('π) => 0
 cos-zero: cos(0) => 1
+cos-pi: cos('π) => -1
 tan-zero: tan(0) => 0
+tan-pi: tan('π) => 0
+sin-two-pi: sin(2 * 'π) => 0
+cos-two-pi: cos(2 * 'π) => 1
+sin-half-pi: sin('π / 2) => 1
+cos-half-pi: cos('π / 2) => 0
+sin-sixth-pi: sin('π / 6) => 1 / 2
+cos-third-pi: cos('π / 3) => 1 / 2
+exp-i-pi: exp(('i) * 'π) => -1
 exp-zero: exp(0) => 1
 ln-one: ln(1) => 0
-log-one: log(1) => 0
+log-one: log(1, b) => 0 if b > 0 and b != 1 where b: scalar
 log2-one: log2(1) => 0
 log10-one: log10(1) => 0
 sqrt-zero: sqrt(0) => 0
 sqrt-one: sqrt(1) => 1
+sqrt-square-value: sqrt(a) ^ 2 => a where a: scalar
 abs-zero: abs(0) => 0
 abs-abs: abs(abs(a)) => abs(a)
 abs-neg: abs(-a) => abs(a)
 sin-neg: sin(-a) => -sin(a)
 cos-neg: cos(-a) => cos(a)
-exp-ln: exp(ln(a)) => a if is_scalar(a) and a > 0
-ln-exp: ln(exp(a)) => a if is_scalar(a)
-sqrt-square: sqrt(a ^ 2) => abs(a) if is_scalar(a)
-trig-identity: sin(a) ^ 2 + cos(a) ^ 2 => 1 if is_scalar(a)
+exp-ln: exp(ln(a)) => a if a > 0 where a: scalar
+ln-exp: ln(exp(a)) => a where a: real
+sqrt-square: sqrt(a ^ 2) => abs(a) where a: real
+trig-identity: sin(a) ^ 2 + cos(a) ^ 2 => 1 where a: scalar
 
 # Power algebra.
-pow-mul: (a ^ b) * (a ^ c) => a ^ (b + c) if is_scalar(a) and is_scalar(b) and is_scalar(c) and not is_const(a)
-pow-pow: (a ^ b) ^ c => a ^ (b * c) if is_scalar(a) and is_scalar(b) and is_scalar(c) and not is_const(a)
-pow-product: (a * b) ^ c => (a ^ c) * (b ^ c) if is_scalar(a) and is_scalar(b) and is_scalar(c) and not is_const(a) and not is_const(b)
-pow-div: (a ^ b) / (a ^ c) => a ^ (b - c) if is_scalar(a) and is_scalar(b) and is_scalar(c) and not is_const(a)
-pow-div-base: (a ^ b) / a => a ^ (b - 1) if is_scalar(a) and is_scalar(b) and not is_const(a)
-div-base-pow: a / (a ^ c) => a ^ (1 - c) if is_scalar(a) and is_scalar(c) and not is_const(a)
-neg-pow: a ^ (-b) => 1 / (a ^ b) if is_scalar(a) and is_scalar(b) and b > 0
+pow-mul: (a ^ b) * (a ^ c) => a ^ (b + c) where a: scalar, b: scalar, c: scalar
+pow-pow: (a ^ b) ^ c => a ^ (b * c) where a: scalar, b: scalar, c: integer
+pow-product: (a * b) ^ c => (a ^ c) * (b ^ c) where a: scalar, b: scalar, c: integer
+pow-div: (a ^ b) / (a ^ c) => a ^ (b - c) where a: scalar, b: scalar, c: scalar
+pow-div-base: (a ^ b) / a => a ^ (b - 1) where a: scalar, b: scalar
+div-base-pow: a / (a ^ c) => a ^ (1 - c) where a: scalar, c: scalar
+neg-pow: a ^ (-b) => 1 / (a ^ b) if b > 0 where a: scalar, b: scalar
 
 # Fraction algebra.
-div-cancel-left: (a * b) / b => a if is_scalar(a) and is_scalar(b) and b != 0
-div-cancel-right: (a * b) / a => b if is_scalar(a) and is_scalar(b) and a != 0
-mul-div-cancel: (a / b) * b => a if is_scalar(a) and is_scalar(b) and b != 0
-mul-recip: a * (1 / a) => 1 if is_scalar(a) and a != 0
-recip-recip: 1 / (1 / a) => a if is_scalar(a) and a != 0
+div-cancel-left: (a * b) / b => a if b != 0 where a: scalar, b: scalar
+mul-div-cancel: (a / b) * b => a if b != 0 where a: scalar, b: scalar
+mul-recip: a * (1 / a) => 1 if a != 0 where a: scalar
+recip-recip: 1 / (1 / a) => a if a != 0 where a: scalar
+
+# Product and power cancellation in quotients.
+div-cancel-common-left-left: (a * b) / (c * b) => a / c if b != 0 and c != 0 where a: scalar, b: scalar, c: scalar
+div-cancel-power-left-left: (a * b ^ m) / (c * b) => (a / c) * b ^ (m - 1) if m > 0 and b != 0 and c != 0 where a: scalar, b: scalar, c: scalar
+div-div: (a / b) / (c / d) => (a * d) / (b * c) if b != 0 and c != 0 and d != 0 where a: scalar, b: scalar, c: scalar, d: scalar
 
 # Negation and cancellation.
-neg-add: -(a + b) => -a - b if is_scalar(a) and is_scalar(b)
-neg-sub: -(a - b) => -a + b if is_scalar(a) and is_scalar(b)
-neg-sub-left: (-a) - b => -(a + b) if is_scalar(a) and is_scalar(b)
-neg-self-add: (-a) - a => -2 * a if is_scalar(a)
-neg-square: (-a) ^ 2 => a ^ 2 if is_scalar(a)
-cancel-add-left: (a + b) - a => b if is_scalar(a) and is_scalar(b)
-cancel-add-right: (a + b) - b => a if is_scalar(a) and is_scalar(b)
-cancel-sub-left: (a - b) + b => a if is_scalar(a) and is_scalar(b)
-cancel-sub-right: a + (b - a) => b if is_scalar(a) and is_scalar(b)
+neg-add: -(a + b) => -a - b where a: scalar, b: scalar
+neg-sub: -(a - b) => -a + b where a: scalar, b: scalar
+neg-sub-left: (-a) - b => -(a + b) where a: scalar, b: scalar
+neg-self-add: (-a) - a => -2 * a where a: scalar
+neg-square: (-a) ^ 2 => a ^ 2 where a: scalar
+cancel-add-left: (a + b) - a => b where a: scalar, b: scalar
+cancel-sub-left: (a - b) + b => a where a: scalar, b: scalar
 
 # Constant-coefficient collection.
 
 # Function identities.
-one-minus-sin2: 1 - sin(a) ^ 2 => cos(a) ^ 2 if is_scalar(a)
-one-minus-cos2: 1 - cos(a) ^ 2 => sin(a) ^ 2 if is_scalar(a)
-tan-def: sin(a) / cos(a) => tan(a) if is_scalar(a)
-exp-mul: exp(a) * exp(b) => exp(a + b) if is_scalar(a) and is_scalar(b)
-abs-square: abs(a) ^ 2 => a ^ 2 if is_scalar(a)
-abs-mul: abs(a * b) => abs(a) * abs(b) if is_scalar(a) and is_scalar(b)
-min-self: min(a, a) => a if is_scalar(a)
-max-self: max(a, a) => a if is_scalar(a)
+one-minus-sin2: 1 - sin(a) ^ 2 => cos(a) ^ 2 where a: scalar
+one-minus-cos2: 1 - cos(a) ^ 2 => sin(a) ^ 2 where a: scalar
+tan-def: sin(a) / cos(a) => tan(a) where a: scalar
+exp-mul: exp(a) * exp(b) => exp(a + b) where a: scalar, b: scalar
+abs-square: abs(a) ^ 2 => a ^ 2 where a: real
+abs-mul: abs(a * b) => abs(a) * abs(b) where a: scalar, b: scalar
+min-self: min(a, a) => a where a: real
+max-self: max(a, a) => a where a: real
 
 # Constant coefficient and multiplication association.
-neg-one-mul: (-1) * x => -x if is_scalar(x)
-neg-one-mul-right: x * (-1) => -x if is_scalar(x)
-add-div-general: a / b + c / d => (a * d + c * b) / (b * d) if is_scalar(a) and is_scalar(b) and is_scalar(c) and is_scalar(d) and b != 0 and d != 0 and not (is_const(a) and is_const(b) and is_const(c) and is_const(d))
-reciprocal-power: a ^ b => 1 / a if b == -1 and is_scalar(a) and a != 0
+neg-coefficient: a * x => -x if a == -1 where x: scalar
+add-div-general: a / b + c / d => (a * d + c * b) / (b * d) if b != 0 and d != 0 where a: scalar, b: scalar, c: scalar, d: scalar
+reciprocal-power: a ^ b => 1 / a if b == -1 and a != 0 where a: scalar
+# Scalar like-term and coefficient collection.
+combine-like-add-left: x * a + x * b => x * (a + b) where a: scalar, b: scalar, x: scalar
+combine-like-sub-left: x * a - x * b => x * (a - b) where a: scalar, b: scalar, x: scalar
+combine-like-one-add: a * x + x => (a + 1) * x where a: scalar, x: scalar
+combine-like-one-sub: a * x - x => (a - 1) * x where a: scalar, x: scalar
+
+# Constant coefficient collection.
+mul-const-assoc-left: (a * x) * b => (a * b) * x where a: const, b: const, x: scalar
+mul-const-square-left: (a * x) * x => a * (x ^ 2) where a: const, x: scalar
+
+combine-const-one-sub-rev: x - a * x => (1 - a) * x where a: const, x: scalar
+
+# Scalar distribution and expansion.
+distribute: a * (b + c) => a * b + a * c
+expand-square: (a + b) ^ 2 => a ^ 2 + 2 * a * b + b ^ 2 where a: scalar, b: scalar
+expand-square-diff: (a - b) ^ 2 => a ^ 2 - 2 * a * b + b ^ 2 where a: scalar, b: scalar
+expand-cube: (a + b) ^ 3 => a ^ 3 + 3 * a ^ 2 * b + 3 * a * b ^ 2 + b ^ 3 where a: scalar, b: scalar
+expand-cube-diff: (a - b) ^ 3 => a ^ 3 - 3 * a ^ 2 * b + 3 * a * b ^ 2 - b ^ 3 where a: scalar, b: scalar
+difference-product: (a + b) * (a - b) => a ^ 2 - b ^ 2 where a: scalar, b: scalar
+# Scalar factoring.
+factor: a * b + a * c => a * (b + c) where a: scalar, b: scalar, c: scalar
+factor-sub: a * b - a * c => a * (b - c) where a: scalar, b: scalar, c: scalar
+factor-one: a * b + a => a * (b + 1) where a: scalar, b: scalar
+factor-one-sub: a * b - a => a * (b - 1) where a: scalar, b: scalar
+
+# Polynomial factorizations.
+difference-of-squares: a ^ 2 - b ^ 2 => (a - b) * (a + b) where a: scalar, b: scalar
+perfect-square-add: a ^ 2 + 2 * a * b + b ^ 2 => (a + b) ^ 2 where a: scalar, b: scalar
+perfect-square-sub: a ^ 2 - 2 * a * b + b ^ 2 => (a - b) ^ 2 where a: scalar, b: scalar
+difference-of-cubes: a ^ 3 - b ^ 3 => (a - b) * (a ^ 2 + a * b + b ^ 2) where a: scalar, b: scalar
+sum-of-cubes: a ^ 3 + b ^ 3 => (a + b) * (a ^ 2 - a * b + b ^ 2) where a: scalar, b: scalar
+perfect-square-one: a ^ 2 + 2 * a + 1 => (a + 1) ^ 2 where a: scalar
+perfect-square-minus-one: a ^ 2 - 2 * a + 1 => (a - 1) ^ 2 where a: scalar
+# Common-power and common-monomial factoring.
+factor-common-power: a ^ b + a ^ c => a ^ c * (a ^ (b - c) + 1) if b > c and c > 0 where a: scalar, b: integer, c: integer
+factor-common-power-sub: a ^ b - a ^ c => a ^ c * (a ^ (b - c) - 1) if b > c and c > 0 where a: scalar, b: integer, c: integer
+factor-monomial: a ^ 2 * b + a * b ^ 2 => a * b * (a + b) where a: scalar, b: scalar
+factor-monomial-sub: a ^ 2 * b - a * b ^ 2 => a * b * (a - b) where a: scalar, b: scalar
+
+# Quotient identities and polynomial division.
+mul-of-quotients: (a / b) * (c / d) => (a * c) / (b * d) if b != 0 and d != 0 where a: scalar, b: scalar, c: scalar, d: scalar
+div-cancel-simple: a / (a * b) => 1 / b if a != 0 and b != 0 where a: scalar, b: scalar
+div-over-self: (a / b) / a => 1 / b if a != 0 and b != 0 where a: scalar, b: scalar
+div-by-recip: a / (a / b) => b if a != 0 and b != 0 where a: scalar, b: scalar
+difference-of-squares-div: (a ^ 2 - b ^ 2) / (a - b) => a + b if a != b where a: scalar, b: scalar
+difference-of-squares-one-div: (a ^ 2 - 1) / (a - 1) => a + 1 if a != 1 where a: scalar
+quadratic-div: (a ^ 2 + b * a) / a => a + b if a != 0 where a: scalar, b: scalar
+quadratic-div-sub: (a ^ 2 - b * a) / a => a - b if a != 0 where a: scalar, b: scalar

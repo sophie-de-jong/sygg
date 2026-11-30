@@ -1,6 +1,9 @@
 //! Built-in elementary functions and their constant folding behaviour.
 
+use core::fmt;
 use std::str::FromStr;
+
+use num_complex::Complex64;
 
 use crate::constant::{Constant, Real};
 
@@ -110,6 +113,42 @@ impl FromStr for Function {
     }
 }
 
+impl fmt::Display for Function {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sin => write!(f, "sin(x)"),
+            Self::Cos => write!(f, "cos(x)"),
+            Self::Tan => write!(f, "tan(x)"),
+            Self::Asin => write!(f, "asin(x)"),
+            Self::Acos => write!(f, "acos(x)"),
+            Self::Atan => write!(f, "atan(x)"),
+            Self::Atan2 => write!(f, "atan2(x, y)"),
+            Self::Sinh => write!(f, "sinh(x)"),
+            Self::Cosh => write!(f, "cosh(x)"),
+            Self::Tanh => write!(f, "tanh(x)"),
+            Self::Exp => write!(f, "exp(x)"),
+            Self::Ln => write!(f, "ln(x)"),
+            Self::Log => write!(f, "log(x, b)"),
+            Self::Log2 => write!(f, "log2(x)"),
+            Self::Log10 => write!(f, "log10(x)"),
+            Self::Sqrt => write!(f, "sqrt(x)"),
+            Self::Cbrt => write!(f, "cbrt(x)"),
+            Self::Abs => write!(f, "abs(x)"),
+            Self::Floor => write!(f, "floor(x)"),
+            Self::Ceil => write!(f, "ceil(x)"),
+            Self::Round => write!(f, "round(x)"),
+            Self::Sign => write!(f, "sign(x)"),
+            Self::Min => write!(f, "min(x, y)"),
+            Self::Max => write!(f, "max(x, y)"),
+            Self::Dot => write!(f, "dot(x, y)"),
+            Self::Cross => write!(f, "cross(x, y)"),
+            Self::Det => write!(f, "det(x)"),
+            Self::Transpose => write!(f, "transpose(x)"),
+            Self::Norm => write!(f, "norm(x)"),
+        }
+    }
+}
+
 impl Function {
     pub fn name(self) -> &'static str {
         match self {
@@ -169,35 +208,60 @@ impl Function {
         if !self.accepts(args.len()) {
             return None;
         }
+        let result = self.eval_raw(args)?;
+        let exact = function_result_is_exact(self, args, &result);
+        Some(result.with_exactness(exact))
+    }
+
+    fn eval_raw(self, args: &[Constant]) -> Option<Constant> {
+        if !self.accepts(args.len()) {
+            return None;
+        }
+
+        if args.iter().any(|arg| matches!(arg, Constant::Complex(_))) {
+            return eval_complex(self, args);
+        }
 
         match self {
             Self::Sin => unary(args, f64::sin),
             Self::Cos => unary(args, f64::cos),
             Self::Tan => unary(args, f64::tan),
-            Self::Asin => unary_checked(args, |x| (-1.0..=1.0).contains(&x).then(|| x.asin())),
-            Self::Acos => unary_checked(args, |x| (-1.0..=1.0).contains(&x).then(|| x.acos())),
+            Self::Asin => unary_checked(args, |x| (-1.0..=1.0).contains(&x).then(|| x.asin()))
+                .or_else(|| eval_complex(self, args)),
+            Self::Acos => unary_checked(args, |x| (-1.0..=1.0).contains(&x).then(|| x.acos()))
+                .or_else(|| eval_complex(self, args)),
             Self::Atan => unary(args, f64::atan),
             Self::Sinh => unary(args, f64::sinh),
             Self::Cosh => unary(args, f64::cosh),
             Self::Tanh => unary(args, f64::tanh),
             Self::Exp => unary(args, f64::exp),
-            Self::Ln => unary_checked(args, |x| (x > 0.0).then(|| x.ln())),
-            Self::Log2 => unary_checked(args, |x| (x > 0.0).then(|| x.log2())),
-            Self::Log10 => unary_checked(args, |x| (x > 0.0).then(|| x.log10())),
+            Self::Ln => unary_checked(args, |x| (x > 0.0).then(|| x.ln()))
+                .or_else(|| eval_complex(self, args)),
+            Self::Log2 => unary_checked(args, |x| (x > 0.0).then(|| x.log2()))
+                .or_else(|| eval_complex(self, args)),
+            Self::Log10 => unary_checked(args, |x| (x > 0.0).then(|| x.log10()))
+                .or_else(|| eval_complex(self, args)),
             Self::Log => {
                 if args.len() == 1 {
                     let value = &args[0];
-                    value.map_reals(|x| (x > 0.0).then(|| x.log10()))
+                    value
+                        .map_reals(|x| (x > 0.0).then(|| x.log10()))
+                        .or_else(|| eval_complex(self, args))
                 } else {
-                    let base = args[1].as_real()?.get();
+                    let Some(base) = args[1].as_real().map(Real::get) else {
+                        return eval_complex(self, args);
+                    };
                     if base <= 0.0 || base == 1.0 {
                         return None;
                     }
                     let value = &args[0];
-                    value.map_reals(|x| (x > 0.0).then(|| x.log(base)))
+                    value
+                        .map_reals(|x| (x > 0.0).then(|| x.log(base)))
+                        .or_else(|| eval_complex(self, args))
                 }
             }
-            Self::Sqrt => unary_checked(args, |x| (x >= 0.0).then(|| x.sqrt())),
+            Self::Sqrt => unary_checked(args, |x| (x >= 0.0).then(|| x.sqrt()))
+                .or_else(|| eval_complex(self, args)),
             Self::Cbrt => unary(args, f64::cbrt),
             Self::Abs => unary(args, f64::abs),
             Self::Floor => unary(args, f64::floor),
@@ -207,10 +271,21 @@ impl Function {
             Self::Atan2 => {
                 let y = args[0].as_real()?.get();
                 let x = args[1].as_real()?.get();
+                if x == 0.0 && y == 0.0 {
+                    return None;
+                }
                 Constant::real(y.atan2(x))
             }
             Self::Min | Self::Max => {
                 let (a, b) = (args[0].clone(), args[1].clone());
+                if let (Some(left), Some(right)) = (a.scalar_f64(), b.scalar_f64()) {
+                    let take_left = if self == Self::Min {
+                        left <= right
+                    } else {
+                        left >= right
+                    };
+                    return Some(if take_left { a } else { b });
+                }
                 let choose = |x: f64, y: f64| {
                     if self == Self::Min {
                         x.min(y)
@@ -257,6 +332,113 @@ impl Function {
     }
 }
 
+fn is_integral(value: &Constant) -> bool {
+    match value {
+        Constant::Real(value) => value.get().fract() == 0.0,
+        Constant::Rational(value) => value.is_integer(),
+        Constant::Complex(value) => {
+            value.re().get().fract() == 0.0 && value.im().get().fract() == 0.0
+        }
+        Constant::Vector(values) => values.iter().all(|value| value.get().fract() == 0.0),
+        Constant::Matrix(matrix) => matrix.data().iter().all(|value| value.get().fract() == 0.0),
+    }
+}
+
+fn function_result_is_exact(function: Function, args: &[Constant], result: &Constant) -> bool {
+    if !args.iter().all(Constant::is_exact) {
+        return false;
+    }
+    match function {
+        Function::Abs
+        | Function::Floor
+        | Function::Ceil
+        | Function::Round
+        | Function::Sign
+        | Function::Min
+        | Function::Max => true,
+        _ => is_integral(result),
+    }
+}
+
+fn as_complex(value: &Constant) -> Option<Complex64> {
+    match value {
+        Constant::Real(value) => Some(Complex64::new(value.get(), 0.0)),
+        Constant::Complex(value) => Some(value.as_complex64()),
+        _ => None,
+    }
+}
+
+fn from_complex(value: Complex64) -> Option<Constant> {
+    let snap = |value: f64| if value.abs() < 1e-12 { 0.0 } else { value };
+    Some(Constant::complex(
+        Real::new(snap(value.re))?,
+        Real::new(snap(value.im))?,
+    ))
+}
+
+fn eval_complex(function: Function, args: &[Constant]) -> Option<Constant> {
+    if function == Function::Abs {
+        return Real::new(as_complex(&args[0])?.norm()).map(Constant::Real);
+    }
+    if function == Function::Norm {
+        return Real::new(as_complex(&args[0])?.norm()).map(Constant::Real);
+    }
+    if matches!(
+        function,
+        Function::Floor
+            | Function::Ceil
+            | Function::Round
+            | Function::Sign
+            | Function::Min
+            | Function::Max
+            | Function::Dot
+            | Function::Cross
+            | Function::Det
+            | Function::Transpose
+    ) {
+        return None;
+    }
+
+    let one = if function == Function::Log && args.len() == 2 {
+        None
+    } else {
+        Some(as_complex(&args[0])?)
+    };
+
+    let value = match function {
+        Function::Sin => one?.sin(),
+        Function::Cos => one?.cos(),
+        Function::Tan => one?.tan(),
+        Function::Asin => one?.asin(),
+        Function::Acos => one?.acos(),
+        Function::Atan => one?.atan(),
+        Function::Sinh => one?.sinh(),
+        Function::Cosh => one?.cosh(),
+        Function::Tanh => one?.tanh(),
+        Function::Exp => one?.exp(),
+        Function::Ln => one?.ln(),
+        Function::Log2 => one?.ln() / Complex64::new(2.0_f64.ln(), 0.0),
+        Function::Log10 => one?.log(10.0),
+        Function::Log => {
+            let value = as_complex(&args[0])?;
+            if args.len() == 1 {
+                value.log(10.0)
+            } else {
+                let base = as_complex(&args[1])?;
+                value.ln() / base.ln()
+            }
+        }
+        Function::Sqrt => one?.sqrt(),
+        Function::Cbrt => one?.powf(1.0 / 3.0),
+        Function::Atan2 => Complex64::new(
+            as_complex(&args[0])?.re.atan2(as_complex(&args[1])?.re),
+            0.0,
+        ),
+        _ => return None,
+    };
+    from_complex(value)
+}
+
 fn unary(args: &[Constant], function: impl Fn(f64) -> f64) -> Option<Constant> {
     args[0].map_reals(|value| Some(function(value)))
 }
@@ -279,6 +461,6 @@ mod tests {
         assert_eq!(Function::Sqrt.eval(&[nine]).unwrap().to_string(), "3");
 
         let minus_one = Constant::real(-1.0).unwrap();
-        assert!(Function::Sqrt.eval(&[minus_one]).is_none());
+        assert_eq!(Function::Sqrt.eval(&[minus_one]).unwrap().to_string(), "i");
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "sygg"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "A symbolic algebra REPL and expression simplifier powered by egg"
 authors = ["Sophie de Jong <dejongmsophie@gmail.com>"]
@@ -15,6 +15,9 @@ crossterm = "0.29"
 egg = "0.11"
 env_logger = "0.11"
 log = "0.4"
+num-complex = "0.4"
+num-rational = "0.4"
+num-traits = "0.2"
 thiserror = "2"
 unicode-width = "0.2"
 

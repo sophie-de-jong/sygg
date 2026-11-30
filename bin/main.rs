@@ -1,15 +1,18 @@
-use std::{fs::OpenOptions, time::Duration};
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::{fs::OpenOptions, time::Duration};
 
+use crate::error::pretty_error;
 use clap::{ArgAction, Parser};
-use crossterm::style::{Stylize, force_color_output};
 use env_logger::{Builder, Target, WriteStyle};
 use log::LevelFilter;
-use sygg::{AlgebraEngine, EngineConfig};
+use sygg::{AlgebraEngine, AlgebraError, EngineConfig};
 
+mod editor;
+mod error;
 mod repl;
+mod style;
 
 use repl::ReplOptions;
 
@@ -42,7 +45,7 @@ struct Cli {
     #[arg(short = 'r', long = "rules", value_name = "FILE")]
     rule_files: Vec<PathBuf>,
 
-    /// Do not load the preset rule files
+    /// Do not load the preset rule file
     #[arg(long)]
     no_default_rules: bool,
 
@@ -57,6 +60,10 @@ struct Cli {
     /// Increase log verbosity: -v info, -vv debug, -vvv trace
     #[arg(short = 'v', long = "verbose", action = ArgAction::Count)]
     verbose: u8,
+
+    /// Write logs to this file instead of the default location
+    #[arg(long, value_name = "FILE")]
+    log: Option<PathBuf>,
 
     /// Maximum number of e-graph iterations
     #[arg(long, default_value_t = 15, value_name = "N")]
@@ -78,13 +85,14 @@ struct Cli {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let use_color =
-        !cli.no_color || std::io::stdout().is_terminal() || std::env::var_os("NO_COLOR").is_none();
-    force_color_output(use_color);
+        !cli.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal();
+    style::set_enabled(use_color);
 
-    init_logging(cli.verbose);
+    let log_path = cli.log.clone().or_else(editor::default_log_path);
+    init_logging(cli.verbose, log_path.as_deref());
 
     log::info!("starting {CARGO_PKG_NAME} {VERSION_AND_GIT_HASH}");
-    if let Some(path) = repl::log_path() {
+    if let Some(path) = &log_path {
         log::debug!("log file: {}", path.display());
     }
 
@@ -101,8 +109,14 @@ fn main() -> ExitCode {
             Ok(count) => log::info!("loaded {count} rule(s) from {}", path.display()),
             Err(error) => {
                 log::error!("failed to load rules from {}: {error}", path.display());
-                eprintln!("{} {error}", "error:".red());
-                return ExitCode::from(1);
+                eprintln!("{}", pretty_error(&error));
+                return match error {
+                    AlgebraError::Io(error) => {
+                        let code = error.raw_os_error().unwrap_or(1) as u8;
+                        ExitCode::from(code)
+                    }
+                    _ => ExitCode::from(1),
+                };
             }
         }
     }
@@ -110,15 +124,18 @@ fn main() -> ExitCode {
     let options = ReplOptions {
         banner: !cli.no_banner,
     };
+
     if let Err(error) = repl::run(&mut engine, options) {
         log::error!("REPL error: {error}");
-        eprintln!("{} {error}", "error:".red());
-        return ExitCode::from(1);
+        eprintln!("{} {error}", style::red("error:"));
+        let code = error.raw_os_error().unwrap_or(1) as u8;
+        return ExitCode::from(code);
     }
+
     ExitCode::from(0)
 }
 
-fn init_logging(verbose: u8) {
+fn init_logging(verbose: u8, log_path: Option<&Path>) {
     let level = match verbose {
         0 => LevelFilter::Warn,
         1 => LevelFilter::Info,
@@ -130,25 +147,27 @@ fn init_logging(verbose: u8) {
     builder.filter_level(level);
     builder.write_style(WriteStyle::Never);
 
-    if let Some(path) = repl::log_path() {
-        if let Some(parent) = path.parent()
+    if let Some(path) = log_path {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
             && let Err(error) = std::fs::create_dir_all(parent)
         {
             eprintln!(
                 "{} could not create log directory {}: {error}",
-                "warning:".yellow(),
+                style::yellow("warning:"),
                 parent.display()
             );
         }
 
-        match OpenOptions::new().create(true).append(true).open(&path) {
+        match OpenOptions::new().create(true).append(true).open(path) {
             Ok(file) => {
                 builder.target(Target::Pipe(Box::new(file)));
             }
             Err(error) => {
                 eprintln!(
                     "{} could not open log file {}: {error}; logging to stderr",
-                    "warning:".yellow(),
+                    style::yellow("warning:"),
                     path.display()
                 );
             }
@@ -156,6 +175,9 @@ fn init_logging(verbose: u8) {
     }
 
     if builder.try_init().is_err() {
-        eprintln!("{} logger was already initialized", "warning:".yellow());
+        eprintln!(
+            "{} logger was already initialized",
+            style::yellow("warning:")
+        );
     }
 }

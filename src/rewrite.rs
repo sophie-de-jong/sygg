@@ -1,29 +1,32 @@
 //! Loading human-readable rewrite rules and bridging them into egg.
 
 use core::fmt;
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
 
 use egg::{
-    Applier, ConditionalApplier, EGraph, ENodeOrVar, Id, Language, Pattern, PatternAst, Rewrite,
-    Subst, Symbol, Var,
+    Applier, ConditionalApplier, EGraph, ENodeOrVar, Id, Language, Pattern, PatternAst, RecExpr,
+    Rewrite, Subst, Symbol, Var,
 };
 
 use crate::analysis::{ConstantFolding, MathEGraph, MathRewrite};
-use crate::ast::{Ast, parse_expression, pretty_ast_exact};
-use crate::condition::ConditionExpr;
+use crate::condition::{Condition, WhereType, where_matches, where_var};
 use crate::constant::Constant;
 use crate::error::{AlgebraError, Result};
 use crate::language::Math;
+use crate::parser::pretty_recexpr_exact;
 
 /// A parsed rewrite rule from a rule file.
 #[derive(Clone, Debug)]
 pub struct Rule {
     pub name: String,
-    pub lhs: Ast,
-    pub rhs: Ast,
-    pub condition: Option<ConditionExpr>,
+    pub lhs: RecExpr<Math>,
+    pub rhs: RecExpr<Math>,
+    pub condition: Option<Condition>,
+    pub where_clause: Vec<(Symbol, WhereType)>,
     pub origin: String,
+    pub enabled: bool,
+    pub anonymous: bool,
+    pub atoms: HashSet<Symbol>,
 }
 
 impl Rule {
@@ -33,13 +36,16 @@ impl Rule {
 
     pub fn to_bounded_rewrite(&self, max_depth: usize) -> Result<MathRewrite> {
         let mut variables = HashMap::new();
-        let lhs = to_pattern_ast(&self.lhs, true, &mut variables);
-        let rhs = to_pattern_ast(&self.rhs, true, &mut variables);
+        let lhs = to_pattern_ast(&self.lhs, &mut variables, &self.atoms);
+        let rhs = to_pattern_ast(&self.rhs, &mut variables, &self.atoms);
 
         let searcher = Pattern::new(lhs);
         let applier = SafePatternApplier { ast: rhs };
         let applier = ConditionalApplier {
-            condition: OptionalCondition(self.condition.clone()),
+            condition: RuleCondition {
+                condition: self.condition.clone(),
+                where_clause: self.where_clause.clone(),
+            },
             applier,
         };
         let applier = DepthBoundedApplier {
@@ -53,19 +59,38 @@ impl Rule {
 }
 
 #[derive(Clone, Debug)]
-struct OptionalCondition(Option<ConditionExpr>);
+struct RuleCondition {
+    condition: Option<Condition>,
+    where_clause: Vec<(Symbol, WhereType)>,
+}
 
-impl egg::Condition<Math, ConstantFolding> for OptionalCondition {
+impl egg::Condition<Math, ConstantFolding> for RuleCondition {
     fn check(&self, egraph: &mut MathEGraph, eclass: Id, subst: &Subst) -> bool {
-        self.0
+        if !self
+            .condition
             .as_ref()
             .is_none_or(|condition| condition.check(egraph, eclass, subst))
+        {
+            return false;
+        }
+
+        self.where_clause
+            .iter()
+            .all(|(name, ty)| where_matches(egraph, subst, name.as_str(), *ty))
     }
 
     fn vars(&self) -> Vec<Var> {
-        self.0
+        let mut vars = self
+            .condition
             .as_ref()
-            .map_or_else(Vec::new, ConditionExpr::collect_vars)
+            .map_or_else(Vec::new, Condition::collect_vars);
+        for (name, _) in &self.where_clause {
+            let variable = where_var(name.as_str());
+            if !vars.contains(&variable) {
+                vars.push(variable);
+            }
+        }
+        vars
     }
 }
 
@@ -165,9 +190,11 @@ fn class_constants(egraph: &MathEGraph, id: Id) -> Vec<Constant> {
     }
 }
 
+/// Enforces the depth-bounded equality saturation rule application strategy
+/// described by Zhang and Flatt (EGRAPHS 2023).
 struct DepthBoundedApplier<A> {
     inner: A,
-    rhs: Ast,
+    rhs: RecExpr<Math>,
     max_depth: usize,
 }
 
@@ -184,7 +211,8 @@ where
         rule_name: Symbol,
     ) -> Vec<Id> {
         if self.max_depth != usize::MAX
-            && rhs_depth(&self.rhs, egraph, subst).is_some_and(|depth| depth > self.max_depth)
+            && rhs_depth(&self.rhs, self.rhs.root(), egraph, subst)
+                .is_some_and(|depth| depth > self.max_depth)
         {
             return Vec::new();
         }
@@ -201,12 +229,18 @@ where
     }
 }
 
-fn rhs_depth(ast: &Ast, egraph: &MathEGraph, subst: &Subst) -> Option<usize> {
-    match ast {
-        Ast::Const(_) => Some(1),
-        Ast::Symbol(name) => {
+fn rhs_depth(
+    expression: &RecExpr<Math>,
+    id: Id,
+    egraph: &MathEGraph,
+    subst: &Subst,
+) -> Option<usize> {
+    match &expression[id] {
+        Math::Const(_) => Some(1),
+        Math::Symbol(name) => {
+            let name = name.as_str();
             let full = if name.starts_with('?') && name.len() > 1 {
-                name.clone()
+                name.to_string()
             } else {
                 format!("?{name}")
             };
@@ -214,14 +248,40 @@ fn rhs_depth(ast: &Ast, egraph: &MathEGraph, subst: &Subst) -> Option<usize> {
             let id = subst.get(variable)?;
             Some(egraph[*id].data.depth)
         }
-        Ast::Add(a, b) | Ast::Sub(a, b) | Ast::Mul(a, b) | Ast::Div(a, b) | Ast::Pow(a, b) => {
-            Some(1 + rhs_depth(a, egraph, subst)?.max(rhs_depth(b, egraph, subst)?))
+        Math::Add([a, b])
+        | Math::Sub([a, b])
+        | Math::Mul([a, b])
+        | Math::Div([a, b])
+        | Math::Pow([a, b]) => Some(
+            1 + rhs_depth(expression, *a, egraph, subst)?
+                .max(rhs_depth(expression, *b, egraph, subst)?),
+        ),
+        Math::AddN(args) => {
+            let depth = args
+                .as_slice()
+                .iter()
+                .map(|child| rhs_depth(expression, *child, egraph, subst))
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            Some(1 + depth)
         }
-        Ast::Neg(inner) => Some(1 + rhs_depth(inner, egraph, subst)?),
-        Ast::Call(_, args) | Ast::Vec(args) => {
+        Math::Neg(inner) => Some(1 + rhs_depth(expression, *inner, egraph, subst)?),
+        Math::Call(_, args) => {
             let depth = args
                 .iter()
-                .map(|arg| rhs_depth(arg, egraph, subst))
+                .map(|arg| rhs_depth(expression, *arg, egraph, subst))
+                .collect::<Option<Vec<_>>>()?
+                .into_iter()
+                .max()
+                .unwrap_or(0);
+            Some(1 + depth)
+        }
+        Math::VecLit(args) => {
+            let depth = args
+                .iter()
+                .map(|arg| rhs_depth(expression, *arg, egraph, subst))
                 .collect::<Option<Vec<_>>>()?
                 .into_iter()
                 .max()
@@ -237,158 +297,23 @@ impl fmt::Display for Rule {
             f,
             "{}: {} => {}",
             self.name,
-            pretty_ast_exact(&self.lhs),
-            pretty_ast_exact(&self.rhs)
+            pretty_recexpr_exact(&self.lhs),
+            pretty_recexpr_exact(&self.rhs)
         )?;
         if let Some(condition) = &self.condition {
             write!(f, " if {condition}")?;
         }
+        if !self.where_clause.is_empty() {
+            write!(f, " where ")?;
+            for (index, (name, ty)) in self.where_clause.iter().enumerate() {
+                if index > 0 {
+                    write!(f, ", ")?;
+                }
+                write!(f, "{name}: {ty}")?;
+            }
+        }
         Ok(())
     }
-}
-
-/// Parse a rules file from disk.
-pub fn parse_rules_file(path: &Path) -> Result<Vec<Rule>> {
-    let text = std::fs::read_to_string(path)?;
-    parse_rules(&text, &path.display().to_string())
-}
-
-/// Parse rules from a string.  The origin is used in diagnostics.
-pub fn parse_rules(text: &str, origin: &str) -> Result<Vec<Rule>> {
-    let mut rules = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let line_number = index + 1;
-        match parse_rule_line(line, origin, line_number, rules.len()) {
-            Ok(Some(mut parsed)) => rules.append(&mut parsed),
-            Ok(None) => {}
-            Err(message) => {
-                return Err(AlgebraError::RuleFile {
-                    path: origin.to_string(),
-                    line: line_number,
-                    message,
-                });
-            }
-        }
-    }
-    log::debug!("parsed {} rule(s) from {}", rules.len(), origin);
-    Ok(rules)
-}
-
-fn parse_rule_line(
-    line: &str,
-    origin: &str,
-    line_number: usize,
-    rule_index: usize,
-) -> std::result::Result<Option<Vec<Rule>>, String> {
-    let line = line.split('#').next().unwrap_or("");
-    let line = line.find("//").map_or(line, |position| &line[..position]);
-    let line = line.trim();
-    let line = line.trim_end_matches(';').trim();
-    if line.is_empty() {
-        return Ok(None);
-    }
-
-    let iff_position = line.find("<=>");
-    let arrow_position = line.find("=>");
-    let (position, separator_len, bidirectional) = match (iff_position, arrow_position) {
-        (Some(iff), _) => (iff, 3, true),
-        (None, Some(arrow)) => (arrow, 2, false),
-        (None, None) => {
-            return Err("missing rewrite arrow `=>` or `<=>`".to_string());
-        }
-    };
-
-    let left = line[..position].trim();
-    let right = line[position + separator_len..].trim();
-    if left.is_empty() {
-        return Err("missing left-hand side".to_string());
-    }
-    if right.is_empty() {
-        return Err("missing right-hand side".to_string());
-    }
-
-    let (name, lhs_text) = split_rule_name(left, rule_index);
-    if lhs_text.is_empty() {
-        return Err("missing left-hand side".to_string());
-    }
-
-    let (right, condition_text) = split_condition(right);
-    let condition = match condition_text {
-        Some(text) if text.trim().is_empty() => {
-            return Err("empty condition after `if`".to_string());
-        }
-        Some(text) => {
-            Some(ConditionExpr::parse(text).map_err(|error| format!("condition: {error}"))?)
-        }
-        None => None,
-    };
-
-    let lhs = parse_expression(lhs_text).map_err(|error| format!("left-hand side: {error}"))?;
-    let rhs = parse_expression(right).map_err(|error| format!("right-hand side: {error}"))?;
-
-    let origin = format!("{origin}:{line_number}");
-    let mut rules = vec![Rule {
-        name,
-        lhs: lhs.clone(),
-        rhs: rhs.clone(),
-        condition: condition.clone(),
-        origin: origin.clone(),
-    }];
-
-    if bidirectional {
-        rules.push(Rule {
-            name: format!("{}-rev", rules[0].name),
-            lhs: rhs,
-            rhs: lhs,
-            condition,
-            origin,
-        });
-    }
-
-    Ok(Some(rules))
-}
-
-fn split_condition(right: &str) -> (&str, Option<&str>) {
-    let mut depth = 0i32;
-    let mut previous = None;
-
-    for (index, character) in right.char_indices() {
-        match character {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            _ => {}
-        }
-
-        if depth == 0
-            && right[index..].starts_with("if")
-            && previous.is_none_or(|character: char| character.is_whitespace())
-        {
-            let after = right[index + 2..].chars().next();
-            if after.is_some_and(|character| character.is_whitespace()) {
-                return (
-                    right[..index].trim_end(),
-                    Some(right[index + 2..].trim_start()),
-                );
-            }
-        }
-
-        previous = Some(character);
-    }
-
-    (right, None)
-}
-
-fn split_rule_name(left: &str, rule_index: usize) -> (String, &str) {
-    for (index, ch) in left.char_indices() {
-        if ch == ':' || ch == '=' {
-            let name = left[..index].trim();
-            let expression = left[index + 1..].trim();
-            if !name.is_empty() && !expression.is_empty() {
-                return (name.to_string(), expression);
-            }
-        }
-    }
-    (format!("rule-{}", rule_index + 1), left)
 }
 
 fn variable_for(name: &str, variables: &mut HashMap<String, Var>) -> Var {
@@ -405,117 +330,119 @@ fn variable_for(name: &str, variables: &mut HashMap<String, Var>) -> Var {
 }
 
 fn to_pattern_ast(
-    ast: &Ast,
-    symbols_are_variables: bool,
+    expression: &RecExpr<Math>,
     variables: &mut HashMap<String, Var>,
+    atoms: &HashSet<Symbol>,
 ) -> PatternAst<Math> {
-    let mut expression = PatternAst::default();
-    add_pattern(&mut expression, ast, symbols_are_variables, variables);
-    expression
+    let mut pattern = PatternAst::default();
+    add_pattern(
+        expression,
+        expression.root(),
+        &mut pattern,
+        variables,
+        atoms,
+    );
+    pattern
 }
 
 fn add_pattern(
-    expression: &mut PatternAst<Math>,
-    ast: &Ast,
-    symbols_are_variables: bool,
+    expression: &RecExpr<Math>,
+    id: Id,
+    pattern: &mut PatternAst<Math>,
     variables: &mut HashMap<String, Var>,
+    atoms: &HashSet<Symbol>,
 ) -> Id {
-    match ast {
-        Ast::Const(value) => expression.add(ENodeOrVar::ENode(Math::Const(value.clone()))),
-        Ast::Symbol(name) => {
-            if symbols_are_variables {
-                expression.add(ENodeOrVar::Var(variable_for(name, variables)))
-            } else {
-                expression.add(ENodeOrVar::ENode(Math::Symbol(name.as_str().into())))
-            }
+    match &expression[id] {
+        Math::Symbol(name) if atoms.contains(name) => {
+            pattern.add(ENodeOrVar::ENode(Math::Symbol(*name)))
         }
-        Ast::Add(a, b) => {
-            let a = add_pattern(expression, a, symbols_are_variables, variables);
-            let b = add_pattern(expression, b, symbols_are_variables, variables);
-            expression.add(ENodeOrVar::ENode(Math::Add([a, b])))
-        }
-        Ast::Sub(a, b) => {
-            let a = add_pattern(expression, a, symbols_are_variables, variables);
-            let b = add_pattern(expression, b, symbols_are_variables, variables);
-            expression.add(ENodeOrVar::ENode(Math::Sub([a, b])))
-        }
-        Ast::Mul(a, b) => {
-            let a = add_pattern(expression, a, symbols_are_variables, variables);
-            let b = add_pattern(expression, b, symbols_are_variables, variables);
-            expression.add(ENodeOrVar::ENode(Math::Mul([a, b])))
-        }
-        Ast::Div(a, b) => {
-            let a = add_pattern(expression, a, symbols_are_variables, variables);
-            let b = add_pattern(expression, b, symbols_are_variables, variables);
-            expression.add(ENodeOrVar::ENode(Math::Div([a, b])))
-        }
-        Ast::Pow(a, b) => {
-            let a = add_pattern(expression, a, symbols_are_variables, variables);
-            let b = add_pattern(expression, b, symbols_are_variables, variables);
-            expression.add(ENodeOrVar::ENode(Math::Pow([a, b])))
-        }
-        Ast::Neg(inner) => {
-            let inner = add_pattern(expression, inner, symbols_are_variables, variables);
-            expression.add(ENodeOrVar::ENode(Math::Neg(inner)))
-        }
-        Ast::Call(name, args) => {
-            let ids = args
-                .iter()
-                .map(|argument| add_pattern(expression, argument, symbols_are_variables, variables))
-                .collect::<Vec<_>>();
-            expression.add(ENodeOrVar::ENode(Math::Call(name.as_str().into(), ids)))
-        }
-        Ast::Vec(items) => {
-            let ids = items
-                .iter()
-                .map(|item| add_pattern(expression, item, symbols_are_variables, variables))
-                .collect::<Vec<_>>();
-            expression.add(ENodeOrVar::ENode(Math::VecLit(ids.into_boxed_slice())))
+        Math::Symbol(name) => pattern.add(ENodeOrVar::Var(variable_for(name.as_str(), variables))),
+        node => {
+            let mapped = node
+                .clone()
+                .map_children(|child| add_pattern(expression, child, pattern, variables, atoms));
+            pattern.add(ENodeOrVar::ENode(mapped))
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::Parser;
 
     #[test]
-    fn parses_named_and_unnamed_rules() {
-        let rules = parse_rules("commute: x + y => y + x\nx * 0 => 0\n", "test").unwrap();
+    fn identity_factor_does_not_trigger_repeat_combine() {
+        use super::{ConstantFolding, Math};
+        use crate::condition::where_var;
+        use egg::{Condition as _, EGraph, Subst};
+
+        let rules = Parser::new(
+            "combine-repeat-left: (a * b) * a => (a ^ 2) * b if a != 1 and b != 1 where a: scalar, b: scalar",
+        )
+        .parse_rules()
+        .unwrap();
+        let rule = &rules[0];
+        let condition = super::RuleCondition {
+            condition: rule.condition.clone(),
+            where_clause: rule.where_clause.clone(),
+        };
+
+        let mut egraph = EGraph::<Math, ConstantFolding>::default();
+        let x = egraph.add(Math::Symbol("x".into()));
+        let y = egraph.add(Math::Symbol("y".into()));
+        let one = egraph.add(Math::Const(super::Constant::real(1.0).unwrap()));
+        let product = egraph.add(Math::Mul([x, one]));
+        let repeated = egraph.add(Math::Mul([product, x]));
+        egraph.rebuild();
+
+        let mut subst = Subst::default();
+        subst.insert(where_var("a"), x);
+        subst.insert(where_var("b"), one);
+        assert!(!condition.check(&mut egraph, repeated, &subst));
+
+        let mut subst = Subst::default();
+        subst.insert(where_var("a"), x);
+        subst.insert(where_var("b"), y);
+        assert!(condition.check(&mut egraph, repeated, &subst));
+    }
+
+    #[test]
+    fn parses_named_rules() {
+        let rules = Parser::new("commute: x + y => y + x\nidentity: z => z\n")
+            .parse_rules()
+            .unwrap();
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].name, "commute");
-        assert_eq!(rules[1].name, "rule-2");
+        assert_eq!(rules[1].name, "identity");
+    }
+
+    #[test]
+    fn rejects_unnamed_rules() {
+        let errors = Parser::new("x * 0 => 0").parse_rules().unwrap_err();
+        assert!(errors.to_string().contains("rule files require a name"));
     }
 
     #[test]
     fn parses_bidirectional_rules() {
-        let rules = parse_rules("flip: x + y <=> y + x", "test").unwrap();
+        let rules = Parser::new("flip: x + y <=> y + x").parse_rules().unwrap();
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[1].name, "flip-rev");
-    }
-
-    #[test]
-    fn catches_unbound_rhs_variables() {
-        let rules = parse_rules("bad: x => y", "test").unwrap();
-        assert!(rules[0].to_rewrite().is_err());
+        assert_eq!(rules[0].name, "flip-rev");
     }
 
     #[test]
     fn parses_conditional_rules() {
-        let rules = parse_rules("div: a / a => 1 if a != 0", "test").unwrap();
+        let rules = Parser::new("div: a / a => 1 if a != 0")
+            .parse_rules()
+            .unwrap();
         assert!(rules[0].condition.is_some());
         assert!(rules[0].to_rewrite().is_ok());
     }
 
     #[test]
-    fn catches_unbound_condition_variables() {
-        let rules = parse_rules("bad: x => 0 if y != 0", "test").unwrap();
-        assert!(rules[0].to_rewrite().is_err());
-    }
-
-    #[test]
     fn conditions_survive_bidirectional_rules() {
-        let rules = parse_rules("flip: x + y <=> y + x if x != 0", "test").unwrap();
+        let rules = Parser::new("flip: x + y <=> y + x if x != 0")
+            .parse_rules()
+            .unwrap();
         assert_eq!(rules.len(), 2);
         assert!(rules.iter().all(|rule| rule.condition.is_some()));
     }
